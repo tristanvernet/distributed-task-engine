@@ -1,0 +1,67 @@
+services:
+  # 1. Redis Cache & Stream Broker
+  redis:
+    image: redis:7.2-alpine
+    container_name: task_engine_redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    command: ["redis-server", "--appendonly", "yes"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # 2. FastAPI Ingestion & Polling API
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: task_engine_api
+    ports:
+      - "8000:8000"
+    environment:
+      - REDIS_URL=redis://redis:6379/0
+      - STREAM_NAME=task_stream
+      - CONSUMER_GROUP=task_workers_group
+      - DLQ_STREAM_NAME=task_dlq_stream
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  # 3. Stream Worker Node 1
+  worker-1:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: task_engine_worker_1
+    command: ["python", "-m", "task_engine.workers.worker"]
+    environment:
+      - REDIS_URL=redis://redis:6379/0
+      - STREAM_NAME=task_stream
+      - CONSUMER_GROUP=task_workers_group
+      - DLQ_STREAM_NAME=task_dlq_stream
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  # 4. Stream Worker Node 2 (Concurrent Load & Failover)
+  worker-2:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: task_engine_worker_2
+    command: ["python", "-m", "task_engine.workers.worker"]
+    environment:
+      - REDIS_URL=redis://redis:6379/0
+      - STREAM_NAME=task_stream
+      - CONSUMER_GROUP=task_workers_group
+      - DLQ_STREAM_NAME=task_dlq_stream
+    depends_on:
+      redis:
+        condition: service_healthy
+
+volumes:
+  redis_data:
