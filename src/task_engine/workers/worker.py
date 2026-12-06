@@ -2,8 +2,8 @@ import asyncio
 import logging
 import signal
 import socket
-import time
 import uuid
+
 import redis.asyncio as aioredis
 
 from task_engine.config.settings import settings
@@ -23,7 +23,9 @@ class StreamWorker:
     """Distributed stream consumer worker with recovery and dead-letter handling."""
 
     def __init__(self, consumer_name: str | None = None) -> None:
-        self.consumer_name = consumer_name or f"worker-{socket.gethostname()}-{uuid.uuid4().hex[:6]}"
+        self.consumer_name = (
+            consumer_name or f"worker-{socket.gethostname()}-{uuid.uuid4().hex[:6]}"
+        )
         self.is_running = False
         self.redis: aioredis.Redis | None = None
         self.producer: TaskProducer | None = None
@@ -65,7 +67,7 @@ class StreamWorker:
 
             except asyncio.CancelledError:
                 break
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.exception("Error during consumer loop execution")
                 await asyncio.sleep(1.0)
 
@@ -88,25 +90,33 @@ class StreamWorker:
             # result format: (next_start_id, [(message_id, fields), ...], [deleted_message_ids])
             claimed_messages = result[1]
             if claimed_messages:
-                logger.warning("Recovered %d stalled message(s) from PEL.", len(claimed_messages))
+                logger.warning(
+                    "Recovered %d stalled message(s) from PEL.", len(claimed_messages)
+                )
                 for message_id, raw_fields in claimed_messages:
                     if raw_fields:  # Ensure message was not deleted
                         await self._process_message(message_id, raw_fields)
         except aioredis.RedisError as exc:
             logger.error("XAUTOCLAIM failed: %s", exc)
 
-    async def _process_message(self, message_id: str, raw_fields: dict[str, str]) -> None:
+    async def _process_message(
+        self, message_id: str, raw_fields: dict[str, str]
+    ) -> None:
         """Processes a single task, handles retries, DLQ routing, and acknowledgment."""
         task_id = raw_fields.get("task_id")
         if not task_id or not self.producer or not self.executor:
             # Malformed message in stream; ACK to drop from PEL
-            await self.redis.xack(settings.stream_name, settings.consumer_group, message_id)
+            await self.redis.xack(
+                settings.stream_name, settings.consumer_group, message_id
+            )
             return
 
         task = await self.producer.get_task_status(task_id)
         if not task:
             logger.error("Task '%s' not found in Redis Hash. Dropping.", task_id)
-            await self.redis.xack(settings.stream_name, settings.consumer_group, message_id)
+            await self.redis.xack(
+                settings.stream_name, settings.consumer_group, message_id
+            )
             return
 
         logger.info(
@@ -123,8 +133,12 @@ class StreamWorker:
         try:
             result = await self.executor.execute(task)
             # Mark completed and acknowledge
-            await self.executor.update_task_state(task.task_id, TaskStatus.COMPLETED, result=result)
-            await self.redis.xack(settings.stream_name, settings.consumer_group, message_id)
+            await self.executor.update_task_state(
+                task.task_id, TaskStatus.COMPLETED, result=result
+            )
+            await self.redis.xack(
+                settings.stream_name, settings.consumer_group, message_id
+            )
             logger.info("Task '%s' completed successfully.", task.task_id)
 
         except Exception as exc:  # noqa: BLE001
@@ -150,7 +164,9 @@ class StreamWorker:
                     fields={"task_id": task.task_id, "error": str(exc)},
                 )
                 # Acknowledge in main stream to remove from active processing
-                await self.redis.xack(settings.stream_name, settings.consumer_group, message_id)
+                await self.redis.xack(
+                    settings.stream_name, settings.consumer_group, message_id
+                )
             else:
                 # Mark failed and record retry count for next attempt
                 await self.executor.update_task_state(
